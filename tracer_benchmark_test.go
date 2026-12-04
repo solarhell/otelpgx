@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/exaring/otelpgx"
+	"github.com/solarhell/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"

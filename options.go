@@ -109,6 +109,43 @@ func WithDisableAcquireTracer() Option {
 	})
 }
 
+// WithDisablePrepareTracer disables tracing for prepared statement events.
+// By default, prepare tracing is enabled.
+func WithDisablePrepareTracer() Option {
+	return optionFunc(func(cfg *tracerConfig) {
+		cfg.disablePrepareTracer = true
+	})
+}
+
+// QuerySummaryFunc derives a low-cardinality summary (written to span name and
+// db.query.summary) from a SQL statement while keeping db.operation.name as the
+// low-cardinality operation name.
+type QuerySummaryFunc func(stmt string) string
+
+// QuerySummaryCtxFunc derives a low-cardinality summary (written to span name
+// and db.query.summary) from a context and SQL statement while keeping
+// db.operation.name as the low-cardinality operation name.
+type QuerySummaryCtxFunc func(ctx context.Context, stmt string) string
+
+// WithQuerySummaryFunc configures a hook to compute db.query.summary and the
+// span name for query and batch-query calls without altering db.operation.name.
+// Returning "" falls back to the operation name and omits db.query.summary.
+func WithQuerySummaryFunc(fn QuerySummaryFunc) Option {
+	return WithQuerySummaryCtxFunc(func(_ context.Context, stmt string) string {
+		return fn(stmt)
+	})
+}
+
+// WithQuerySummaryCtxFunc configures a context-aware hook to compute
+// db.query.summary and the span name for query and batch-query calls without
+// altering db.operation.name. Returning "" falls back to the operation name and
+// omits db.query.summary.
+func WithQuerySummaryCtxFunc(fn QuerySummaryCtxFunc) Option {
+	return optionFunc(func(cfg *tracerConfig) {
+		cfg.querySummaryCtxFunc = fn
+	})
+}
+
 // SpanNameFunc is a function that can be used to generate a span name for a
 // SQL. The function will be called with the SQL statement as a parameter.
 type SpanNameFunc func(stmt string) string

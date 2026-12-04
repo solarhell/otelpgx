@@ -847,3 +847,83 @@ func TestTracer_operationDurationAttributes(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.True(t, want.Equals(&got[0]), "attributes = %v, want %v", got[0].ToSlice(), want.ToSlice())
 }
+
+func TestQuerySummaryFunc(t *testing.T) {
+	conn := newMockConn(t, "fakehost", 5432, "fakeuser", "fakedb")
+	summaryFn := func(stmt string) string {
+		if strings.Contains(stmt, "t_users") {
+			return "SELECT t_users"
+		}
+		return ""
+	}
+
+	t.Run("query and batch query set db.query.summary and keep db.operation.name", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+		tracer := NewTracer(WithTracerProvider(tp), WithQuerySummaryFunc(summaryFn))
+
+		ctx, root := tp.Tracer("test").Start(context.Background(), "root")
+		qCtx := tracer.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: "SELECT id FROM t_users WHERE id = $1"})
+		tracer.TraceQueryEnd(qCtx, conn, pgx.TraceQueryEndData{})
+
+		bCtx := tracer.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{})
+		tracer.TraceBatchQuery(bCtx, conn, pgx.TraceBatchQueryData{SQL: "SELECT id FROM t_users WHERE id = $1"})
+		tracer.TraceBatchEnd(bCtx, conn, pgx.TraceBatchEndData{})
+
+		// Empty summary falls back to operationName and omits db.query.summary
+		fCtx := tracer.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+		tracer.TraceQueryEnd(fCtx, conn, pgx.TraceQueryEndData{})
+		root.End()
+
+		byName := map[string]sdktrace.ReadOnlySpan{}
+		var unnamed []sdktrace.ReadOnlySpan
+		for _, sp := range sr.Ended() {
+			byName[sp.Name()] = sp
+			if sp.Name() == "SELECT" {
+				unnamed = append(unnamed, sp)
+			}
+		}
+
+		// Expect TraceQueryStart span "SELECT t_users" and TraceBatchQuery span "SELECT t_users"
+		var summarySpans []sdktrace.ReadOnlySpan
+		for _, sp := range sr.Ended() {
+			if sp.Name() == "SELECT t_users" {
+				summarySpans = append(summarySpans, sp)
+			}
+		}
+		require.Len(t, summarySpans, 2)
+		for _, sp := range summarySpans {
+			attrs := attribute.NewSet(sp.Attributes()...)
+			sumVal, hasSum := attrs.Value(attribute.Key("db.query.summary"))
+			opVal, hasOp := attrs.Value(attribute.Key("db.operation.name"))
+			require.True(t, hasSum)
+			require.True(t, hasOp)
+			assert.Equal(t, "SELECT t_users", sumVal.AsString())
+			assert.Equal(t, "SELECT", opVal.AsString())
+		}
+
+		require.Len(t, unnamed, 1)
+		fbAttrs := attribute.NewSet(unnamed[0].Attributes()...)
+		_, hasSum := fbAttrs.Value(attribute.Key("db.query.summary"))
+		opVal, hasOp := fbAttrs.Value(attribute.Key("db.operation.name"))
+		assert.False(t, hasSum)
+		require.True(t, hasOp)
+		assert.Equal(t, "SELECT", opVal.AsString())
+	})
+}
+
+func TestDisablePrepareTracer(t *testing.T) {
+	conn := newMockConn(t, "fakehost", 5432, "fakeuser", "fakedb")
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	tracer := NewTracer(WithTracerProvider(tp), WithDisablePrepareTracer())
+
+	ctx, root := tp.Tracer("test").Start(context.Background(), "root")
+	pCtx := tracer.TracePrepareStart(ctx, conn, pgx.TracePrepareStartData{Name: "stmt1", SQL: "SELECT 1"})
+	tracer.TracePrepareEnd(pCtx, conn, pgx.TracePrepareEndData{})
+	root.End()
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "root", spans[0].Name())
+}

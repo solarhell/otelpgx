@@ -22,13 +22,13 @@ import (
 )
 
 const (
-	tracerName = "github.com/exaring/otelpgx"
-	meterName  = "github.com/exaring/otelpgx"
+	tracerName = "github.com/solarhell/otelpgx"
+	meterName  = "github.com/solarhell/otelpgx"
 )
 
 // connectionAttributesKey is the key of the connection attributes in the
 // custom data of a connection.
-const connectionAttributesKey = "github.com/exaring/otelpgx.connectionAttributes"
+const connectionAttributesKey = "github.com/solarhell/otelpgx.connectionAttributes"
 
 const (
 	sqlOperationUnknown = "UNKNOWN"
@@ -90,6 +90,7 @@ type Tracer struct {
 
 	fullQuerySpanName       bool
 	spanNameCtxFunc         SpanNameCtxFunc
+	querySummaryCtxFunc     QuerySummaryCtxFunc
 	spanErrorFilter         func(error) bool
 	prefixQuerySpanName     bool
 	logSQLStatement         bool
@@ -97,6 +98,7 @@ type Tracer struct {
 	includeParams           bool
 	queryParamsFilter       QueryParametersFilterFunc
 	disableAcquireTracer    bool
+	disablePrepareTracer    bool
 	metricOperationNameFunc OperationNameFunc
 }
 
@@ -109,6 +111,7 @@ type tracerConfig struct {
 
 	fullQuerySpanName       bool
 	spanNameCtxFunc         SpanNameCtxFunc
+	querySummaryCtxFunc     QuerySummaryCtxFunc
 	spanErrorFilter         func(error) bool
 	prefixQuerySpanName     bool
 	logSQLStatement         bool
@@ -116,6 +119,7 @@ type tracerConfig struct {
 	includeParams           bool
 	queryParamsFilter       QueryParametersFilterFunc
 	disableAcquireTracer    bool
+	disablePrepareTracer    bool
 	metricOperationNameFunc OperationNameFunc
 }
 
@@ -162,6 +166,7 @@ func NewTracer(opts ...Option) *Tracer {
 		meterAttrs:              cfg.meterAttrs,
 		fullQuerySpanName:       cfg.fullQuerySpanName,
 		spanNameCtxFunc:         cfg.spanNameCtxFunc,
+		querySummaryCtxFunc:     cfg.querySummaryCtxFunc,
 		spanErrorFilter:         cfg.spanErrorFilter,
 		prefixQuerySpanName:     cfg.prefixQuerySpanName,
 		logSQLStatement:         cfg.logSQLStatement,
@@ -169,6 +174,7 @@ func NewTracer(opts ...Option) *Tracer {
 		includeParams:           cfg.includeParams,
 		queryParamsFilter:       cfg.queryParamsFilter,
 		disableAcquireTracer:    cfg.disableAcquireTracer,
+		disablePrepareTracer:    cfg.disablePrepareTracer,
 		metricOperationNameFunc: cfg.metricOperationNameFunc,
 	}
 
@@ -342,6 +348,13 @@ func (t *Tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	}
 
 	operationName := t.spanNameCtxFunc(ctx, data.SQL)
+	spanBaseName := operationName
+	if t.querySummaryCtxFunc != nil {
+		if summary := t.querySummaryCtxFunc(ctx, data.SQL); summary != "" {
+			attrs = append(attrs, semconv.DBQuerySummary(summary))
+			spanBaseName = summary
+		}
+	}
 
 	if t.logSQLStatement {
 		attrs = append(attrs,
@@ -359,7 +372,7 @@ func (t *Tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 		trace.WithAttributes(attrs...),
 	)
 
-	spanName := t.spanName(data.SQL, operationName, "query ")
+	spanName := t.spanName(data.SQL, spanBaseName, "query ")
 
 	ctx, _ = t.tracer.Start(ctx, spanName, opts...)
 
@@ -531,6 +544,13 @@ func (t *Tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.T
 	}
 
 	operationName := t.spanNameCtxFunc(ctx, data.SQL)
+	spanBaseName := operationName
+	if t.querySummaryCtxFunc != nil {
+		if summary := t.querySummaryCtxFunc(ctx, data.SQL); summary != "" {
+			attrs = append(attrs, semconv.DBQuerySummary(summary))
+			spanBaseName = summary
+		}
+	}
 
 	if t.logSQLStatement {
 		attrs = append(attrs,
@@ -548,7 +568,7 @@ func (t *Tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.T
 		trace.WithAttributes(attrs...),
 	)
 
-	spanName := t.spanName(data.SQL, operationName, "batch query ")
+	spanName := t.spanName(data.SQL, spanBaseName, "batch query ")
 
 	_, span := t.tracer.Start(ctx, spanName, opts...)
 	t.recordSpanError(span, data.Err)
@@ -626,7 +646,12 @@ func (t *Tracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndDa
 // TracePrepareStart is called at the beginning of Prepare calls. The returned
 // context is used for the rest of the call and will be passed to
 // TracePrepareEnd.
+// If WithDisablePrepareTracer was set, then the function is no-op.
 func (t *Tracer) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if t.disablePrepareTracer {
+		return ctx
+	}
+
 	ctx = context.WithValue(ctx, startTimeCtxKey{}, time.Now())
 
 	// Runs regardless of trace sampling, unlike the span-naming hooks below.
@@ -677,7 +702,12 @@ func (t *Tracer) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx
 }
 
 // TracePrepareEnd is called at the end of Prepare calls.
+// If WithDisablePrepareTracer was set, then the function is no-op.
 func (t *Tracer) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if t.disablePrepareTracer {
+		return
+	}
+
 	span := trace.SpanFromContext(ctx)
 	operationName, _ := ctx.Value(metricOperationNameCtxKey{}).(string)
 	t.incrementOperationErrorCount(ctx, data.Err, pgxOperationPrepare, operationName)
