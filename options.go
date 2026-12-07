@@ -109,40 +109,44 @@ func WithDisableAcquireTracer() Option {
 	})
 }
 
-// WithDisablePrepareTracer disables tracing for prepared statement events.
-// By default, prepare tracing is enabled.
-func WithDisablePrepareTracer() Option {
-	return optionFunc(func(cfg *tracerConfig) {
-		cfg.disablePrepareTracer = true
-	})
-}
+// QuerySummaryFunc returns a low-cardinality summary of a SQL statement, such
+// as "SELECT users" or "INSERT orders", for the db.query.summary attribute.
+// Return "" to omit the summary for a particular statement.
+type QuerySummaryFunc func(ctx context.Context, sql string) string
 
-// QuerySummaryFunc derives a low-cardinality summary (written to span name and
-// db.query.summary) from a SQL statement while keeping db.operation.name as the
-// low-cardinality operation name.
-type QuerySummaryFunc func(stmt string) string
-
-// QuerySummaryCtxFunc derives a low-cardinality summary (written to span name
-// and db.query.summary) from a context and SQL statement while keeping
-// db.operation.name as the low-cardinality operation name.
-type QuerySummaryCtxFunc func(ctx context.Context, stmt string) string
-
-// WithQuerySummaryFunc configures a hook to compute db.query.summary and the
-// span name for query and batch-query calls without altering db.operation.name.
-// Returning "" falls back to the operation name and omits db.query.summary.
+// WithQuerySummaryFunc sets the db.query.summary attribute on query, prepare,
+// and batch-query spans to the value returned by fn, and uses it as the span
+// name, as recommended by the OpenTelemetry database span conventions. Unlike
+// WithSpanNameFunc/WithSpanNameCtxFunc, it does not change the
+// db.operation.name attribute.
+//
+// When fn returns "", the attribute is omitted and the span name falls back to
+// the operation name. WithFullSQLInSpanName and WithQuerySpanNamePrefix still
+// apply to the span name. fn is only called for sampled spans.
+//
+// See https://opentelemetry.io/docs/specs/semconv/db/database-spans/.
 func WithQuerySummaryFunc(fn QuerySummaryFunc) Option {
-	return WithQuerySummaryCtxFunc(func(_ context.Context, stmt string) string {
-		return fn(stmt)
+	return optionFunc(func(cfg *tracerConfig) {
+		cfg.querySummaryFunc = fn
 	})
 }
 
-// WithQuerySummaryCtxFunc configures a context-aware hook to compute
-// db.query.summary and the span name for query and batch-query calls without
-// altering db.operation.name. Returning "" falls back to the operation name and
-// omits db.query.summary.
-func WithQuerySummaryCtxFunc(fn QuerySummaryCtxFunc) Option {
+// QueryNameFunc returns both the db.operation.name value and the
+// db.query.summary value for a SQL statement, so that a parser only needs to
+// scan the statement once. Return an empty summary to omit db.query.summary
+// for a statement; an empty operation is recorded as "UNKNOWN".
+//
+// This option only exists in the github.com/solarhell/otelpgx fork.
+type QueryNameFunc func(ctx context.Context, sql string) (operation, summary string)
+
+// WithQueryNameFunc combines WithSpanNameCtxFunc and WithQuerySummaryFunc in a
+// single call per statement: operation becomes db.operation.name, summary
+// becomes db.query.summary and the span name (falling back to operation when
+// empty). It applies to query, prepare, and batch-query spans and takes
+// precedence over both of those options for them.
+func WithQueryNameFunc(fn QueryNameFunc) Option {
 	return optionFunc(func(cfg *tracerConfig) {
-		cfg.querySummaryCtxFunc = fn
+		cfg.queryNameFunc = fn
 	})
 }
 
